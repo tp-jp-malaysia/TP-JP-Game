@@ -1,0 +1,418 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>TPグローバル・ダッシュ</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700;900&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Noto Sans JP', sans-serif;
+            touch-action: none;
+            overflow: hidden;
+        }
+        .game-container {
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(to bottom, #87CEEB 0%, #f0f9ff 100%);
+            overflow: hidden;
+        }
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        .ui-overlay {
+            pointer-events: none;
+        }
+        .screen {
+            transition: opacity 0.5s ease-in-out;
+        }
+        .shake {
+            animation: shake 0.5s;
+        }
+        @keyframes shake {
+            10%, 90% { transform: translate3d(-1px, 0, 0); }
+            20%, 80% { transform: translate3d(2px, 0, 0); }
+            30%, 50%, 70% { transform: translate3d(-4px, 0, 0); }
+            40%, 60% { transform: translate3d(4px, 0, 0); }
+        }
+        .fever-text {
+            animation: fever-anim 1s ease-out;
+            text-shadow: 0 0 10px #fff, 0 0 20px #fff, 0 0 30px #f09, 0 0 40px #f09;
+        }
+        @keyframes fever-anim {
+            0% { transform: scale(1); opacity: 1; }
+            100% { transform: scale(2); opacity: 0; }
+        }
+    </style>
+</head>
+<body class="bg-gray-800">
+
+    <div id="game-container" class="relative">
+        <canvas id="game-canvas"></canvas>
+
+        <!-- UI Overlay -->
+        <div class="ui-overlay absolute top-0 left-0 w-full p-4 text-white">
+            <div class="flex justify-between items-center bg-black/30 backdrop-blur-sm p-3 rounded-xl">
+                <p class="font-bold text-lg">SCORE: <span id="score-display">0</span></p>
+                <p class="font-bold text-lg">HI-SCORE: <span id="hi-score-display">0</span></p>
+            </div>
+            <div id="fever-mode-text" class="absolute top-24 left-1/2 -translate-x-1/2 text-4xl font-black text-yellow-300 hidden fever-text">
+                SCORE x2 !!
+            </div>
+        </div>
+
+        <!-- Start/End Screen -->
+        <div id="start-end-screen" class="screen absolute inset-0 bg-black/60 backdrop-blur-sm flex flex-col items-center justify-center text-center text-white p-8">
+            <h2 id="screen-title" class="text-4xl font-black mb-4">TPグローバル・ダッシュ</h2>
+            <p id="screen-text" class="text-xl mb-6">タップしてジャンプ！<br>障害物をよけてハイスコアを目指せ！</p>
+            <p id="final-score-display" class="text-6xl font-black mb-6 hidden"></p>
+            <button id="main-button" class="w-full max-w-xs bg-yellow-400 hover:bg-yellow-500 text-gray-900 font-bold py-4 rounded-xl text-lg transition transform hover:scale-105 mb-4">スタート</button>
+            <a id="interview-link" href="https://forms.office.com/e/2UvpbweQww" target="_blank" class="w-full max-w-xs bg-blue-500 hover:bg-blue-600 text-white font-bold py-4 rounded-xl text-lg transition transform hover:scale-105 mb-4 hidden">カジュアル面談に申し込む</a>
+            <a id="apply-link" href="https://careerseng-teleperformance.icims.com/jobs/49026/customer-service-representative---japanese-speaking-%28kl%29/job?mode=job&iis=LANDINGPAGE" target="_blank" class="w-full max-w-xs bg-green-500 hover:bg-green-600 text-white font-bold py-4 rounded-xl text-lg transition transform hover:scale-105 hidden">求人に応募する</a>
+        </div>
+    </div>
+
+<script>
+// --- DOM Elements ---
+const canvas = document.getElementById('game-canvas');
+const ctx = canvas.getContext('2d');
+const scoreDisplay = document.getElementById('score-display');
+const hiScoreDisplay = document.getElementById('hi-score-display');
+const startEndScreen = document.getElementById('start-end-screen');
+const screenTitle = document.getElementById('screen-title');
+const screenText = document.getElementById('screen-text');
+const finalScoreDisplay = document.getElementById('final-score-display');
+const mainButton = document.getElementById('main-button');
+const applyLink = document.getElementById('apply-link');
+const interviewLink = document.getElementById('interview-link');
+const feverModeText = document.getElementById('fever-mode-text');
+
+// --- Game State & Config ---
+let score = 0;
+let highScore = localStorage.getItem('tpDashHighScore') || 0;
+let gameSpeed = 5;
+let gravity = 0.5;
+let isGameOver = true;
+let frameCount = 0;
+let scoreMultiplier = 1;
+let feverTimeout;
+
+let player, obstacles, items, backgroundLayers;
+
+const obstacleTypes = [
+    { text: '🚨', size: 40, yOffset: 0 }, // Ground
+    { text: '💣', size: 35, yOffset: 0 }, // Ground
+    { text: '🔥', size: 45, yOffset: 0 }, // Ground
+    { text: '🛸', size: 35, yOffset: -80 } // Flying
+];
+
+// --- Game Classes ---
+class Player {
+    constructor(x, y, size) {
+        this.x = x;
+        this.y = y;
+        this.size = size;
+        this.velocityY = 0;
+        this.isJumping = false;
+    }
+
+    jump() {
+        if (!this.isJumping) {
+            this.velocityY = -12;
+            this.isJumping = true;
+        }
+    }
+
+    update(groundY) {
+        this.velocityY += gravity;
+        this.y += this.velocityY;
+
+        if (this.y + this.size > groundY) {
+            this.y = groundY - this.size;
+            this.velocityY = 0;
+            this.isJumping = false;
+        }
+    }
+
+    draw() {
+        ctx.font = `${this.size * 1.5}px sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('🦸', this.x, this.y);
+    }
+}
+
+class GameObject {
+    constructor(x, y, width, height, speed, type, text) {
+        this.x = x;
+        this.y = y;
+        this.width = width;
+        this.height = height;
+        this.speed = speed;
+        this.type = type; // 'obstacle' or 'item'
+        this.text = text;
+    }
+
+    update() {
+        this.x -= this.speed;
+    }
+
+    draw() {
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.font = `${this.height}px sans-serif`;
+        ctx.fillText(this.text, this.x + this.width / 2, this.y + this.height / 2);
+    }
+}
+
+class BackgroundLayer {
+    constructor(image, speedModifier, y, height) {
+        this.x = 0;
+        this.y = y;
+        this.width = image.width;
+        this.height = height;
+        this.image = image;
+        this.speedModifier = speedModifier;
+    }
+
+    update(gameSpeed) {
+        this.x -= gameSpeed * this.speedModifier;
+        if (this.x <= -this.width) {
+            this.x = 0;
+        }
+    }
+
+    draw() {
+        ctx.drawImage(this.image, this.x, this.y, this.width, this.height);
+        ctx.drawImage(this.image, this.x + this.width, this.y, this.width, this.height);
+    }
+}
+
+// --- Game Functions ---
+function createParallaxBackground() {
+    const groundY = canvas.height * 0.8;
+    const bgImages = {};
+    
+    const klCanvas = document.createElement('canvas');
+    klCanvas.width = 1200; klCanvas.height = 400;
+    const klCtx = klCanvas.getContext('2d');
+    klCtx.fillStyle = '#34495e';
+    klCtx.fillRect(400, 100, 50, 300); klCtx.fillRect(480, 100, 50, 300); klCtx.fillRect(450, 180, 30, 20);
+    bgImages.kl = klCanvas;
+
+    const bkkCanvas = document.createElement('canvas');
+    bkkCanvas.width = 1200; bkkCanvas.height = 400;
+    const bkkCtx = bkkCanvas.getContext('2d');
+    bkkCtx.fillStyle = '#d35400';
+    bkkCtx.fillRect(700, 200, 150, 200);
+    bkkCtx.beginPath(); bkkCtx.moveTo(680, 200); bkkCtx.lineTo(775, 100); bkkCtx.lineTo(870, 200); bkkCtx.closePath(); bkkCtx.fill();
+    bgImages.bkk = bkkCanvas;
+
+    backgroundLayers = [
+        new BackgroundLayer(bgImages.bkk, 0.2, groundY - 380, 400),
+        new BackgroundLayer(bgImages.kl, 0.5, groundY - 350, 400)
+    ];
+}
+
+function setup() {
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    
+    const groundY = canvas.height * 0.8;
+    player = new Player(canvas.width * 0.1, groundY - 40, 40);
+    obstacles = [];
+    items = [];
+    score = 0;
+    gameSpeed = 5;
+    frameCount = 0;
+    isGameOver = false;
+    
+    hiScoreDisplay.textContent = highScore;
+    scoreDisplay.textContent = score;
+
+    createParallaxBackground();
+    
+    startEndScreen.style.opacity = '0';
+    startEndScreen.style.pointerEvents = 'none';
+
+    gameLoop();
+}
+
+function handleObjects() {
+    let spawnInterval = Math.max(30, 90 - gameSpeed * 2);
+    if (frameCount % Math.floor(spawnInterval) === 0) {
+        spawnObject();
+    }
+
+    // Update and draw obstacles
+    for (let i = obstacles.length - 1; i >= 0; i--) {
+        const o = obstacles[i];
+        o.speed = gameSpeed;
+        o.update();
+        o.draw();
+        if (checkCollision(player, o)) {
+            isGameOver = true;
+            document.getElementById('game-container').classList.add('shake');
+        }
+        if (o.x + o.width < 0) {
+            obstacles.splice(i, 1);
+        }
+    }
+
+    // Update and draw items
+    for (let i = items.length - 1; i >= 0; i--) {
+        const item = items[i];
+        item.speed = gameSpeed;
+        item.update();
+        item.draw();
+        if (checkCollision(player, item)) {
+            if (item.text === '⭐') {
+                score += 100 * scoreMultiplier;
+            } else if (item.text === '⚡') {
+                activateFeverMode();
+            }
+            scoreDisplay.textContent = score;
+            items.splice(i, 1);
+        }
+        if (item.x + item.width < 0) {
+            items.splice(i, 1);
+        }
+    }
+}
+
+function spawnObject() {
+    const groundY = canvas.height * 0.8;
+    const objectType = Math.random();
+
+    if (objectType < 0.05) { // 5% chance for power-up
+        const newItem = new GameObject(canvas.width, groundY - 30, 30, 30, gameSpeed, 'item', '⚡');
+        items.push(newItem);
+    } else if (objectType < 0.4) { // 35% chance for item
+        const newItem = new GameObject(canvas.width, groundY - 30, 30, 30, gameSpeed, 'item', '⭐');
+        items.push(newItem);
+    } else { // 60% chance for obstacle
+        const obstacleDef = obstacleTypes[Math.floor(Math.random() * obstacleTypes.length)];
+        const y = groundY - obstacleDef.size + obstacleDef.yOffset;
+        const newObstacle = new GameObject(canvas.width, y, obstacleDef.size, obstacleDef.size, gameSpeed, 'obstacle', obstacleDef.text);
+        obstacles.push(newObstacle);
+
+        // Sometimes spawn a second obstacle
+        if (Math.random() < 0.2) {
+            const anotherObstacle = new GameObject(canvas.width + 80, y, obstacleDef.size, obstacleDef.size, gameSpeed, 'obstacle', obstacleDef.text);
+            obstacles.push(anotherObstacle);
+        }
+    }
+}
+
+function activateFeverMode() {
+    scoreMultiplier = 2;
+    feverModeText.classList.remove('hidden');
+    
+    // Clone and re-add to restart animation
+    const newFeverText = feverModeText.cloneNode(true);
+    feverModeText.parentNode.replaceChild(newFeverText, feverModeText);
+    feverModeText = newFeverText;
+
+
+    clearTimeout(feverTimeout);
+    feverTimeout = setTimeout(() => {
+        scoreMultiplier = 1;
+        feverModeText.classList.add('hidden');
+    }, 5000); // 5 seconds
+}
+
+function checkCollision(player, object) {
+    const playerLeft = player.x - player.size / 2;
+    const playerRight = player.x + player.size / 2;
+    const playerTop = player.y - player.size / 2;
+    const playerBottom = player.y + player.size / 2;
+
+    return (
+        playerLeft < object.x + object.width &&
+        playerRight > object.x &&
+        playerTop < object.y + object.height &&
+        playerBottom > object.y
+    );
+}
+
+function drawGround() {
+    ctx.fillStyle = '#2c3e50';
+    ctx.fillRect(0, canvas.height * 0.8, canvas.width, canvas.height * 0.2);
+}
+
+function gameLoop() {
+    if (isGameOver) {
+        showEndScreen();
+        return;
+    }
+
+    requestAnimationFrame(gameLoop);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    backgroundLayers.forEach(layer => {
+        layer.update(gameSpeed);
+        layer.draw();
+    });
+
+    drawGround();
+
+    player.update(canvas.height * 0.8);
+    player.draw();
+
+    handleObjects();
+
+    gameSpeed += 0.005;
+    frameCount++;
+    score += scoreMultiplier; // Add score for running
+    scoreDisplay.textContent = Math.floor(score);
+}
+
+function showEndScreen() {
+    if (score > highScore) {
+        highScore = Math.floor(score);
+        localStorage.setItem('tpDashHighScore', highScore);
+    }
+
+    finalScoreDisplay.textContent = `SCORE: ${Math.floor(score)}`;
+    finalScoreDisplay.classList.remove('hidden');
+    screenTitle.textContent = "ゲームオーバー";
+    screenText.textContent = "素晴らしい走りでした！";
+    mainButton.textContent = "もう一度挑戦";
+    applyLink.style.display = 'block';
+    interviewLink.style.display = 'block';
+    
+    startEndScreen.style.opacity = '1';
+    startEndScreen.style.pointerEvents = 'auto';
+}
+
+// --- Event Listeners ---
+mainButton.addEventListener('click', () => {
+    document.getElementById('game-container').classList.remove('shake');
+    setup();
+});
+window.addEventListener('click', () => {
+    if (!isGameOver) {
+        player.jump();
+    }
+});
+window.addEventListener('touchstart', () => {
+    if (!isGameOver) {
+        player.jump();
+    }
+});
+window.addEventListener('resize', () => {
+    if (isGameOver) {
+        canvas.width = window.innerWidth;
+        canvas.height = window.innerHeight;
+    }
+});
+
+// Initial setup
+hiScoreDisplay.textContent = highScore;
+
+</script>
+</body>
+</html>
